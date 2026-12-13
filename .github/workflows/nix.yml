@@ -38,6 +38,8 @@ env:
   # Empty until the repository variable DSH_NIX_CACHE names an existing Cachix cache;
   # every cache step is then skipped and builds run without a binary cache.
   CACHE_NAME: ${{ vars.DSH_NIX_CACHE }}
+  # Mirrored into env because `secrets` is not a valid context in a step-level `if:`.
+  CACHIX_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
 defaults:
   run:
@@ -141,7 +143,7 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-26.05
       - uses: cachix/cachix-action@v17
-        if: env.CACHE_NAME != '' && secrets.CACHIX_AUTH_TOKEN != ''
+        if: env.CACHE_NAME != '' && env.CACHIX_TOKEN != ''
         with:
           name: ${{ env.CACHE_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -179,7 +181,7 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-26.05
       - uses: cachix/cachix-action@v17
-        if: env.CACHE_NAME != '' && secrets.CACHIX_AUTH_TOKEN != ''
+        if: env.CACHE_NAME != '' && env.CACHIX_TOKEN != ''
         with:
           name: ${{ env.CACHE_NAME }}
           # Pull requests cannot read the write token; they still substitute from the
