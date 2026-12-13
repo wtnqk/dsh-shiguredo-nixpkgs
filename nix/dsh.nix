@@ -1,0 +1,221 @@
+/**
+  DeepSeek Harness (dsh) built outside nixpkgs.
+
+  The repository is a pnpm workspace: apps/cli emits the `dsh` entry point, the
+  workspace libraries stay external imports at runtime, apps/web emits the Web
+  assets that `dsh web` serves, and native/system/packages/<platform> carries a
+  Node-API addon compiled here from C. The install image therefore keeps the pnpm
+  store layout instead of flattening it, because relative `link:` symlinks between
+  the workspace packages and the virtual store must stay intact.
+
+  Dependency fetching is a fixed-output derivation, so only the lockfile selects network
+  content and the build itself runs with the sandbox enabled. `pnpmDepsHash` covers the
+  pnpm store for the exact `pnpm-lock.yaml` in `src`; pnpm 11 refuses an offline install
+  whose lockfile differs by even one specifier, so the hash and the lockfile are always
+  committed together.
+*/
+{
+  lib,
+  stdenv,
+  node,
+  pnpm,
+  makeBinaryWrapper,
+  python3,
+  cacert,
+  expat,
+  git,
+  pkg-config,
+  src,
+  version,
+  pnpmDepsHash,
+  # Commit the source was taken from. Nix fetches the tree without a .git directory, and
+  # the client build stamps the browser metadata with this hash.
+  rev ? "0000000",
+}:
+
+let
+  inherit (stdenv) hostPlatform;
+
+  # pnpm 11 resolves its pinned `packageManager` version from the registry on start,
+  # which a sandbox cannot reach; the store was fetched by the `pnpm` passed here, so
+  # keep that binary. Both settings mirror nixpkgs' own pnpm fetcher.
+  pnpmOfflineConfig = ''
+    export pnpm_config_pm_on_fail=ignore
+    export pnpm_config_trust_lockfile=true
+    export pnpm_config_update_notifier=false
+    export pnpm_config_side_effects_cache=false
+    # The fixed-output fetcher sandbox carries no system trust store; point TLS at
+    # the Nix-provided bundle so the registry certificate verifies.
+    export SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt
+    export NIX_SSL_CERT_FILE=$SSL_CERT_FILE
+  '';
+
+  # `pnpm fetch` writes a content-addressable store that `pnpm install --offline`
+  # links from. The hash covers every tarball the lockfile selects; only this
+  # derivation may reach the network.
+  pnpmStore = stdenv.mkDerivation {
+    pname = "dsh-pnpm-store";
+    inherit version src;
+
+    nativeBuildInputs = [
+      node
+      pnpm
+    ];
+    # The store is data; post-install scripts that build native code run in the main
+    # build, where a compiler is available.
+    dontFixup = true;
+    installPhase = ''
+      runHook preInstall
+      ${pnpmOfflineConfig}
+      export CI=true
+      export HOME=$TMPDIR
+      export PNPM_HOME=$TMPDIR/pnpm-home
+      if [ ! -f pnpm-lock.yaml ]; then
+        echo "dsh: pnpm-lock.yaml is missing from the source" >&2
+        exit 1
+      fi
+      pnpm fetch --store-dir "$out" --ignore-scripts --reporter=append-only
+      runHook postInstall
+    '';
+
+    outputHashMode = "recursive";
+    outputHashAlgo = "sha256";
+    outputHash = pnpmDepsHash;
+  };
+
+  # The Node-API addon compiles with the C compiler and reads the headers shipped beside
+  # the `node` binary this package runs on.
+  nodeHeaders = "${node}/include/node";
+
+in
+
+stdenv.mkDerivation {
+  pname = "dsh";
+  inherit version src;
+
+  nativeBuildInputs = [
+    node
+    pnpm
+    makeBinaryWrapper
+    python3
+    git
+    pkg-config
+  ];
+
+  buildInputs = lib.optionals hostPlatform.isLinux [ expat ];
+
+  # The build reads the fetched store and compiles; no network remains. pnpm opens its
+  # store index with SQLite write access, so configurePhase copies the read-only store
+  # into $TMPDIR and installs from that copy.
+  env = {
+    CI = "true";
+    DSH_PNPM_STORE_SOURCE = "${pnpmStore}";
+    # Overridden in configurePhase with the writable copy pnpm installs from.
+    npm_config_store_dir = "${pnpmStore}";
+    npm_config_offline = "true";
+    npm_config_ignore_scripts = "true";
+    npm_config_update_notifier = "false";
+    npm_config_fund = "false";
+    npm_config_audit = "false";
+    NODE_OPTIONS = "--max-old-space-size=8192";
+    # The native build locates Node-API headers beside the running binary.
+    npm_config_nodedir = "${node}";
+    SSL_CERT_FILE = "${cacert}/etc/ssl/certs/ca-bundle.crt";
+    SYSTEM_NODE_HEADERS = nodeHeaders;
+    DSH_CLIENT_COMMIT_HASH = rev;
+  };
+
+  configurePhase = ''
+    runHook preConfigure
+    # A fresh tree: the derivation input carries no node_modules and no artifacts.
+    find . -name node_modules -prune -exec rm -rf {} +
+    rm -rf apps/web/dist apps/cli/lib apps/cli/docs
+    find . -name '*.tsbuildinfo' -delete
+
+    ${pnpmOfflineConfig}
+    export HOME=$TMPDIR
+    export PNPM_HOME=$TMPDIR/pnpm-home
+    # pnpm keeps its package index in SQLite and opens it read-write; a store output of
+    # a derivation is read-only, so install from a writable copy.
+    storeCopy=$TMPDIR/pnpm-store
+    cp -a "$DSH_PNPM_STORE_SOURCE" "$storeCopy"
+    # Store outputs are mode 0444/0555; SQLite also needs to create its journal beside
+    # index.db, so widen the copy rather than only adding owner write.
+    chmod -R u+rwX "$storeCopy"
+    export npm_config_store_dir=$storeCopy
+    pnpm install \
+      --offline \
+      --frozen-lockfile \
+      --ignore-scripts \
+      --store-dir "$npm_config_store_dir" \
+      --reporter=append-only
+    runHook postConfigure
+  '';
+
+  buildPhase = ''
+    runHook preBuild
+    # `build:artifacts` emits the libraries, the CLI bundle, and the Web assets, and
+    # checks the aggregate programs against them. The checks and the Desktop bundles
+    # need no extra tooling but do consume build time; keep them, because a build that
+    # type-checks nothing can ship a broken bundle.
+    pnpm run build:artifacts
+    runHook postBuild
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    # Keep only this host's Node-API addon; see the script for why the links matter.
+    node ${./install-native-system.mjs}
+
+    # The whole workspace is the runtime tree: apps/cli resolves the workspace
+    # libraries through their relative `link:` entries in node_modules.
+    store=$out/lib/dsh
+    mkdir -p "$store" "$out/bin"
+    cp -a . "$store"/
+
+    # Drop build residue that the runtime never reads.
+    rm -f "$store"/.pnpm-debug.log 2>/dev/null || true
+    find "$store" -name '*.tsbuildinfo' -delete
+    find "$store" -name '.DS_Store' -delete
+
+    makeBinaryWrapper "${node}/bin/node" "$out/bin/dsh" \
+      --add-flags "$store/apps/cli/lib/bin.js" \
+      --set-default SYSTEM_NODE_HEADERS "${nodeHeaders}"
+    runHook postInstall
+  '';
+
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+    version=$("$out/bin/dsh" --version)
+    if [ "$version" != "${version}" ]; then
+      echo "dsh: --version reported $version, expected ${version}" >&2
+      exit 1
+    fi
+    runHook postInstallCheck
+  '';
+
+  # The installed tree is referenced by node's module resolution paths, not by the
+  # Nix patch shebang logic; keep the store's own interpreter.
+  dontPatchShebangs = true;
+  # Keep the pnpm symlinks that make the workspace resolvable.
+  dontStrip = true;
+
+  meta = {
+    description = "DeepSeek Harness agent runtime and Web GUI (shiguredo fork)";
+    longDescription = ''
+      The `dsh` command line and Web application of the DeepSeek Harness fork maintained
+      by Shiguredo. The CLI keeps its workspace packages as external modules, so the
+      install carries the full built workspace rather than a single bundle.
+    '';
+    homepage = "https://github.com/deepseek-harness/deepseek-harness";
+    license = lib.licenses.mit;
+    mainProgram = "dsh";
+    platforms = [
+      "aarch64-darwin"
+      "x86_64-darwin"
+      "aarch64-linux"
+      "x86_64-linux"
+    ];
+  };
+}

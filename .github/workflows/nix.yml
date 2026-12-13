@@ -1,0 +1,197 @@
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - '.github/workflows/nix.yml'
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      - '.github/workflows/nix.yml'
+  schedule:
+    # The fork moves without this repository changing, and in bursts: quiet for days,
+    # then many commits in an hour. Poll every two hours so a burst is picked up the same
+    # day; a run whose head already matches the pin stops after resolution and starts no
+    # build.
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      all-platforms:
+        description: 'Validate every platform even when the pin is already current'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CACHE_NAME: ${{ vars.DSH_NIX_CACHE || 'dsh-shiguredo' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Move the pin to the fork branch head and record the store hash for that commit.
+  # pnpm 11 refuses an offline install whose lockfile differs from the fetched store, and
+  # the fork changes its lockfile every few commits, so the two fields move together.
+  update-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      rev: ${{ steps.pin.outputs.rev }}
+      changed: ${{ steps.pin.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-26.05
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ env.CACHE_NAME }}
+      - name: Pin the fork branch head
+        id: pin
+        run: |
+          head="$(git ls-remote https://github.com/shiguredo/deepseek-harness refs/heads/shiguredo | cut -f1)"
+          [ -n "$head" ] || { echo "nix: cannot resolve the fork branch head" >&2; exit 1; }
+          current="$(nix-instantiate --eval --strict --expr 'with import ./nix/pnpm-deps.nix; rev' | tr -d '"')"
+          echo "rev=$head" >> "$GITHUB_OUTPUT"
+          if [ "$head" = "$current" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Derive the store hash for that commit
+        if: steps.pin.outputs.changed == 'true'
+        run: |
+          python3 - "${{ steps.pin.outputs.rev }}" <<'PY'
+          import re, sys, pathlib
+          path = pathlib.Path("nix/pnpm-deps.nix")
+          text = path.read_text()
+          text = re.sub(r'rev = "[0-9a-f]{40}";', 'rev = "%s";' % sys.argv[1], text)
+          text = re.sub(r'pnpmDepsHash = "sha256-[^"]+";',
+                        'pnpmDepsHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";', text)
+          path.write_text(text)
+          PY
+          rm -f flake.lock
+          set +e
+          nix build .#dsh --no-link 2>&1 | tee fetch.log
+          set -e
+          hash="$(grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' fetch.log | awk '{print $2}' | tail -1)"
+          [ -n "$hash" ] || { echo "nix: could not derive the store hash" >&2; cat fetch.log >&2; exit 1; }
+          python3 - "$hash" <<'PY'
+          import re, sys, pathlib
+          path = pathlib.Path("nix/pnpm-deps.nix")
+          text = path.read_text()
+          text = re.sub(r'pnpmDepsHash = "sha256-[^"]+";', 'pnpmDepsHash = "%s";' % sys.argv[1], text)
+          path.write_text(text)
+          PY
+      - name: Commit the new pin
+        if: steps.pin.outputs.changed == 'true'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add nix/pnpm-deps.nix
+          git commit -m "chore(dsh): pin shiguredo fork at ${{ steps.pin.outputs.rev }}"
+          # Push back to the branch the run started from, so a renamed or protected
+          # default branch is not assumed. A protected branch rejects the push, which
+          # fails the job and leaves the pin for a maintainer to move.
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      contents: write
+
+  # Publish the host platform on every poll once the pin is current, so a machine running
+  # the same platform substitutes instead of rebuilding. Scheduled runs only; a pull
+  # request validates through `build` below.
+  host:
+    needs: update-pin
+    if: needs.update-pin.outputs.changed != 'true' && github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            system: aarch64-darwin
+          - runner: ubuntu-latest
+            system: x86_64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-26.05
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ env.CACHE_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build and publish this platform
+        run: nix build ".#packages.${{ matrix.system }}.dsh" --print-out-paths
+
+  # Validate every platform, and publish the ones the host job does not cover. Runs after a
+  # pin change (any event) and on every pull request; on an unchanged scheduled poll it is
+  # skipped, because the host job already published what most users download.
+  build:
+    needs: update-pin
+    if: |
+      needs.update-pin.outputs.changed != 'true' &&
+      (github.event_name == 'pull_request' || github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.all-platforms))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            system: aarch64-darwin
+          - runner: macos-15-intel
+            system: x86_64-darwin
+          - runner: ubuntu-latest
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-26.05
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ env.CACHE_NAME }}
+          # Pull requests cannot read the write token; they still substitute from the
+          # public cache so reviewers build and test the same bytes.
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build
+        run: nix build ".#packages.${{ matrix.system }}.dsh" --print-out-paths
+      - name: Smoke-test the binary
+        run: |
+          dsh="$(nix build ".#packages.${{ matrix.system }}.dsh" --no-link --print-out-paths)/bin/dsh"
+          version="$("$dsh" --version)"
+          # The package reports the fork's own version; read it from the source it built.
+          expected="$(nix eval --raw ".#packages.${{ matrix.system }}.dsh.version")"
+          if [ "$version" != "$expected" ]; then
+            echo "nix: dsh --version reported $version, expected $expected" >&2
+            exit 1
+          fi
+          # A profile boots past node-addon-require-builtin, which is what fails when the
+          # runtime Node is not the upstream build.
+          DSH_HOME="$(mktemp -d)" "$dsh" --profile headless --help > /dev/null
