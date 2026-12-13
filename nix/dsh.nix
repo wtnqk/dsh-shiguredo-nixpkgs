@@ -51,8 +51,11 @@ let
   '';
 
   # `pnpm fetch` writes a content-addressable store that `pnpm install --offline`
-  # links from. The hash covers every tarball the lockfile selects; only this
-  # derivation may reach the network.
+  # links from; only this derivation may reach the network. The lockfile marks 840
+  # entries with `os`, `cpu`, or `libc`, so an unforced fetch stores whatever the build
+  # host matches and the hash changes per platform. `--force` with
+  # `force_ignores_platform` stores every platform's tarball, which makes one hash valid
+  # everywhere and lets each machine install from it.
   pnpmStore = stdenv.mkDerivation {
     pname = "dsh-pnpm-store";
     inherit version src;
@@ -74,7 +77,8 @@ let
         echo "dsh: pnpm-lock.yaml is missing from the source" >&2
         exit 1
       fi
-      pnpm fetch --store-dir "$out" --ignore-scripts --reporter=append-only
+      export pnpm_config_force_ignores_platform=true
+      pnpm install --force --frozen-lockfile --ignore-scripts --store-dir "$out" --reporter=append-only
       runHook postInstall
     '';
 

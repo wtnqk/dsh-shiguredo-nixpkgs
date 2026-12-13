@@ -91,8 +91,10 @@ jobs:
           path.write_text(text)
           PY
           rm -f flake.lock
+          # The package fetches every platform's tarball, so the hash derived here is the
+          # same on every runner.
           set +e
-          nix build .#dsh --no-link 2>&1 | tee fetch.log
+          nix build .#dsh --no-link -L 2>&1 | tee fetch.log
           set -e
           hash="$(grep -oE 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' fetch.log | awk '{print $2}' | tail -1)"
           [ -n "$hash" ] || { echo "nix: could not derive the store hash" >&2; cat fetch.log >&2; exit 1; }
