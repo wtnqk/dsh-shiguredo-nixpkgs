@@ -28,6 +28,9 @@
   src,
   version,
   pnpmDepsHash,
+  # Normalise the fetched store so its hash does not depend on the fetch host.
+  sqlite,
+  jq,
   # Commit the source was taken from. Nix fetches the tree without a .git directory, and
   # the client build stamps the browser metadata with this hash.
   rev ? "0000000",
@@ -63,6 +66,8 @@ let
     nativeBuildInputs = [
       node
       pnpm
+      sqlite
+      jq
     ];
     # The store is data; post-install scripts that build native code run in the main
     # build, where a compiler is available.
@@ -79,6 +84,29 @@ let
       fi
       export pnpm_config_force_ignores_platform=true
       pnpm install --force --frozen-lockfile --ignore-scripts --store-dir "$out" --reporter=append-only
+
+      # pnpm keeps its package index in SQLite and leaves a write-ahead log and shared
+      # memory file beside it. Their contents and page ordering vary between runs, so a
+      # store holding them hashes differently every time. Replace the database with a
+      # deterministic SQL dump, as nixpkgs' fetchPnpmDeps does, and drop the derived
+      # state that carries build-host paths.
+      if [ -f "$out/v11/index.db" ]; then
+        sqlite3 "$out/v11/index.db" .dump > "$out/v11/index.db.sql"
+        # SQLite 3.53 changed blob literals from X'..' to x'..'; normalise back so the
+        # dump does not depend on the sqlite version used here.
+        sed -i "s/,x'/,X'/g" "$out/v11/index.db.sql"
+        rm -f "$out/v11/index.db"
+      fi
+      rm -f "$out"/v11/index.db-wal "$out"/v11/index.db-shm
+      rm -rf "$out"/v11/projects "$out"/v11/tmp
+      # pnpm records a per-package "checked at" timestamp; it changes per run.
+      find "$out" -name "*.json" -exec sh -c '
+        for f do jq --sort-keys "del(.. | .checkedAt?)" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
+      ' sh {} +
+      # Mode depends on the umask of the fetch host.
+      find "$out" -type f -name "*-exec" -exec chmod 555 {} +
+      find "$out" -type f ! -name "*-exec" -exec chmod 444 {} +
+      find "$out" -type d -exec chmod 555 {} +
       runHook postInstall
     '';
 
@@ -100,6 +128,7 @@ stdenv.mkDerivation {
   nativeBuildInputs = [
     node
     pnpm
+    sqlite
     makeBinaryWrapper
     python3
     git
@@ -146,6 +175,12 @@ stdenv.mkDerivation {
     # Store outputs are mode 0444/0555; SQLite also needs to create its journal beside
     # index.db, so widen the copy rather than only adding owner write.
     chmod -R u+rwX "$storeCopy"
+    # The fetched store carries the package index as a reproducible SQL dump; pnpm needs
+    # the database back.
+    if [ -f "$storeCopy/v11/index.db.sql" ]; then
+      sqlite3 "$storeCopy/v11/index.db" < "$storeCopy/v11/index.db.sql"
+      rm -f "$storeCopy/v11/index.db.sql"
+    fi
     export npm_config_store_dir=$storeCopy
     pnpm install \
       --offline \

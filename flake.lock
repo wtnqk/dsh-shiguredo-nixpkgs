@@ -3,11 +3,11 @@
     "dsh": {
       "flake": false,
       "locked": {
-        "lastModified": 1797074231,
-        "narHash": "sha256-Bmk5jafFR/00rm45+NK81/Cw8fWrcBiBmwFYUn0QOCc=",
+        "lastModified": 1797142830,
+        "narHash": "sha256-E8fEZetNaq1lerWU10caXLe3lTF0lfz2zVDRh15LHAI=",
         "owner": "shiguredo",
         "repo": "deepseek-harness",
-        "rev": "5c31397a2c0b1d72b1fa792f862ad921c555027d",
+        "rev": "22ade1cca4a9d64387b355214fa70086b9ddebb9",
         "type": "github"
       },
       "original": {
