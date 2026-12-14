@@ -240,6 +240,13 @@ stdenv.mkDerivation {
   # Keep the pnpm symlinks that make the workspace resolvable.
   dontStrip = true;
 
+  # The tree holds the whole pnpm workspace: about 170000 entries and 12000 symlinks
+  # linking back into `node_modules/.pnpm`. Every fixup hook that walks it (reference
+  # scanning, patchShebangs, strip) costs hours on this tree and changes nothing the
+  # runtime reads, so keep the installed output as built and only remove the build
+  # references that the store would otherwise retain.
+  dontFixup = true;
+
   meta = {
     description = "DeepSeek Harness agent runtime and Web GUI (shiguredo fork)";
     longDescription = ''
