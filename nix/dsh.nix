@@ -30,7 +30,7 @@
   pnpmDepsHash,
   # Normalise the fetched store so its hash does not depend on the fetch host.
   sqlite,
-  jq,
+  pnpm-fixup-state-db,
   # Commit the source was taken from. Nix fetches the tree without a .git directory, and
   # the client build stamps the browser metadata with this hash.
   rev ? "0000000",
@@ -67,7 +67,7 @@ let
       node
       pnpm
       sqlite
-      jq
+      pnpm-fixup-state-db
     ];
     # The store is data; post-install scripts that build native code run in the main
     # build, where a compiler is available.
@@ -85,12 +85,14 @@ let
       export pnpm_config_force_ignores_platform=true
       pnpm install --force --frozen-lockfile --ignore-scripts --store-dir "$out" --reporter=append-only
 
-      # pnpm keeps its package index in SQLite and leaves a write-ahead log and shared
-      # memory file beside it. Their contents and page ordering vary between runs, so a
-      # store holding them hashes differently every time. Replace the database with a
-      # deterministic SQL dump, as nixpkgs' fetchPnpmDeps does, and drop the derived
-      # state that carries build-host paths.
+      # pnpm's store index records, per stored file, the moment the package was written
+      # (`checkedAt`). Every fetch stores a different instant, so the database hashes
+      # differently on each run and no fixed-output hash can describe it. Clear that
+      # field in every entry and rewrite the entries in key order, which is what
+      # nixpkgs' pnpm-fixup-state-db does; the downloaded `files/` tree already matches
+      # byte for byte between runs.
       if [ -f "$out/v11/index.db" ]; then
+        pnpm-fixup-state-db "$out/v11"
         sqlite3 "$out/v11/index.db" .dump > "$out/v11/index.db.sql"
         # SQLite 3.53 changed blob literals from X'..' to x'..'; normalise back so the
         # dump does not depend on the sqlite version used here.
@@ -99,10 +101,6 @@ let
       fi
       rm -f "$out"/v11/index.db-wal "$out"/v11/index.db-shm
       rm -rf "$out"/v11/projects "$out"/v11/tmp
-      # pnpm records a per-package "checked at" timestamp; it changes per run.
-      find "$out" -name "*.json" -exec sh -c '
-        for f do jq --sort-keys "del(.. | .checkedAt?)" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
-      ' sh {} +
       # Mode depends on the umask of the fetch host.
       find "$out" -type f -name "*-exec" -exec chmod 555 {} +
       find "$out" -type f ! -name "*-exec" -exec chmod 444 {} +

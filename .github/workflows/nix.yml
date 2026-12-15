@@ -27,9 +27,12 @@ on:
         type: boolean
         default: false
 
+# A build of the whole workspace takes hours, and the schedule starts one every two
+# hours. Cancelling in progress would therefore kill nearly every build before it
+# finishes, so let queued runs wait and only deduplicate identical refs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -126,9 +129,14 @@ jobs:
   # Publish the host platform on every poll once the pin is current, so a machine running
   # the same platform substitutes instead of rebuilding. Scheduled runs only; a pull
   # request validates through `build` below.
+  # Scheduled runs exist to advance the pin. Once it is current, rebuild only when a
+  # cache is configured to publish into; otherwise the run would repeat an identical,
+  # hours-long build. Pushes, pull requests, and manual dispatch always build.
   host:
     needs: update-pin
-    if: needs.update-pin.outputs.changed != 'true' && github.event_name != 'pull_request'
+    if: |
+      needs.update-pin.outputs.changed != 'true' && github.event_name != 'pull_request' &&
+      (github.event_name != 'schedule' || env.DSH_NIX_CACHE != '')
     strategy:
       fail-fast: false
       matrix:
@@ -138,7 +146,8 @@ jobs:
           - runner: ubuntu-latest
             system: x86_64-linux
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # A cold build of the whole workspace takes hours; the job limit must not cut it.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -176,7 +185,8 @@ jobs:
           - runner: ubuntu-24.04-arm
             system: aarch64-linux
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # A cold build of the whole workspace takes hours; the job limit must not cut it.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7.0.1
         with:

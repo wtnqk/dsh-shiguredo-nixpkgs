@@ -15,5 +15,5 @@
   rev = "99aa8cec2c9818230ec0435940a33acd2c4adcb8";
 
   /** pnpm store hash for the `pnpm-lock.yaml` in that commit. */
-  pnpmDepsHash = "sha256-NFglWjyBYWu8mZi2iR/MfKr+9u8Vt/d5eaEZaRp4he4=";
+  pnpmDepsHash = "sha256-3KNnChmp42U9PFtC5J78eh02H5dyV2ng558Z+zdq2wQ=";
 }
