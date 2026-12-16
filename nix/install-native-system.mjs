@@ -44,6 +44,15 @@ for (const name of fs.readdirSync(PACKAGES)) {
   pruneLinks(join(PACKAGES, name, 'node_modules'))
 }
 
-const addon = join(PACKAGES, wanted, 'bin', 'system.node')
-if (!fs.existsSync(addon)) throw new Error(`dsh: no Node-API addon for ${wanted}`)
+// macOS keeps the addon at bin/system.node. Linux builds one per libc under
+// bin/glibc and bin/musl, and the addon that runs here is the one matching the libc of
+// the Node binary the package ships, which is glibc on every Linux target Nix builds.
+const candidates =
+  process.platform === 'linux'
+    ? [join('glibc', 'system.node'), join('system.node')]
+    : [join('system.node')]
+const addon = candidates
+  .map((relative) => join(PACKAGES, wanted, 'bin', relative))
+  .find((path) => fs.existsSync(path))
+if (addon === undefined) throw new Error(`dsh: no Node-API addon for ${wanted}`)
 console.log(`dsh: native addon ${addon}`)
