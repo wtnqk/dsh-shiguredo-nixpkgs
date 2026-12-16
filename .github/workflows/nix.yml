@@ -134,9 +134,9 @@ jobs:
   # hours-long build. Pushes, pull requests, and manual dispatch always build.
   host:
     needs: update-pin
-    if: |
-      needs.update-pin.outputs.changed != 'true' && github.event_name != 'pull_request' &&
-      (github.event_name != 'schedule' || env.DSH_NIX_CACHE != '')
+    # `env` is not available in a job-level `if:`, and the cache steps already skip
+    # themselves when no cache is configured, so this only checks the pin.
+    if: needs.update-pin.outputs.changed != 'true' && github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
