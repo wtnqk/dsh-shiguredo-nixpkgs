@@ -23,6 +23,7 @@
   python3,
   cacert,
   expat,
+  bubblewrap,
   git,
   pkg-config,
   src,
@@ -117,11 +118,21 @@ let
   # the `node` binary this package runs on.
   nodeHeaders = "${node}/include/node";
 
+  # The Linux sandbox runs the workspace under bubblewrap, which the provider looks up on
+  # PATH; the Node-API and Landlock launchers alone do not cover it.
+  runtimePath = lib.makeBinPath ([ pnpm ] ++ lib.optionals hostPlatform.isLinux [ bubblewrap ]);
+
 in
 
 stdenv.mkDerivation {
   pname = "dsh";
   inherit version src;
+
+  # The profile loader reaches Node's internal modules through node-addon-require-builtin,
+  # which decodes V8 machine code that a toolchain-built Node does not match
+  # (Unsupported/no-getter). The patch prefers a plain require when the launcher passes
+  # --expose-internals, which the wrapper below always does.
+  patches = [ ./patches/expose-internals.patch ];
 
   nativeBuildInputs = [
     node
@@ -215,8 +226,13 @@ stdenv.mkDerivation {
     find "$store" -name '*.tsbuildinfo' -delete
     find "$store" -name '.DS_Store' -delete
 
+    # --expose-internals lets the patched resolver reach Node's internals with a plain
+    # require instead of the addon, which cannot decode a toolchain-built Node.
     makeBinaryWrapper "${node}/bin/node" "$out/bin/dsh" \
+      --argv0 dsh \
+      --add-flags "--expose-internals" \
       --add-flags "$store/apps/cli/lib/bin.js" \
+      --prefix PATH : "${runtimePath}" \
       --set-default SYSTEM_NODE_HEADERS "${nodeHeaders}"
     runHook postInstall
   '';

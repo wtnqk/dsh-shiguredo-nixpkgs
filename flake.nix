@@ -39,43 +39,6 @@
       deps = import ./nix/pnpm-deps.nix;
       source = dsh;
 
-      # Official Node release the package runs. Every platform needs the same version; the
-      # four hashes pin the nodejs.org tarballs.
-      nodeVersion = "26.12.1";
-      nodeSources = {
-        aarch64-darwin = {
-          version = nodeVersion;
-          platform = "darwin-arm64";
-          src = nixpkgs.legacyPackages.aarch64-darwin.fetchurl {
-            url = "https://nodejs.org/dist/v${nodeVersion}/node-v${nodeVersion}-darwin-arm64.tar.gz";
-            hash = "sha256-GQHVOZEsAq+hDRzBJpQ6iFWn7t6+gwEZRjRw215sWeg=";
-          };
-        };
-        x86_64-darwin = {
-          version = nodeVersion;
-          platform = "darwin-x64";
-          src = nixpkgs.legacyPackages.x86_64-darwin.fetchurl {
-            url = "https://nodejs.org/dist/v${nodeVersion}/node-v${nodeVersion}-darwin-x64.tar.gz";
-            hash = "sha256-uFwupEIK0LxKvy3Gzx9VEw7WgfHKv2DPP1JuTJ4nEv8=";
-          };
-        };
-        aarch64-linux = {
-          version = nodeVersion;
-          platform = "linux-arm64";
-          src = nixpkgs.legacyPackages.aarch64-linux.fetchurl {
-            url = "https://nodejs.org/dist/v${nodeVersion}/node-v${nodeVersion}-linux-arm64.tar.gz";
-            hash = "sha256-psAa9FndiXKrP7CO5dqBJE0muoxJRKYtW7uoxZeuFU8=";
-          };
-        };
-        x86_64-linux = {
-          version = nodeVersion;
-          platform = "linux-x64";
-          src = nixpkgs.legacyPackages.x86_64-linux.fetchurl {
-            url = "https://nodejs.org/dist/v${nodeVersion}/node-v${nodeVersion}-linux-x64.tar.gz";
-            hash = "sha256-D9Hrd3BZj1KiGZXt9u01/GkEAPpDfCOGrzKVGekUMTI=";
-          };
-        };
-      };
     in
     {
       packages = forAllSystems (
@@ -83,14 +46,9 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
 
-          # The runtime Node is the upstream binary, not nixpkgs' build: dsh loads
-          # node-addon-require-builtin before any profile starts, and that addon patches
-          # V8 by matching machine-code patterns of the official release. nixpkgs' Node
-          # (24 and 26 alike) does not contain them, so a profile cannot boot there.
-          node = pkgs.callPackage ./nix/node-official.nix nodeSources.${system};
-
-          # The build uses the same Node, so the store pnpm writes is readable by the
-          # runtime and the native addons it compiles target that ABI.
+          # nixpkgs' Node, with the package patching the one place that needs more than it
+          # provides: see nix/patches/expose-internals.patch.
+          node = pkgs.nodejs_24;
           pnpm = pkgs.pnpm_11.override { nodejs-slim = node; };
 
           dshPackage = pkgs.callPackage ./nix/dsh.nix {
