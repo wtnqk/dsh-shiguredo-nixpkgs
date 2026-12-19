@@ -134,9 +134,12 @@ jobs:
   # hours-long build. Pushes, pull requests, and manual dispatch always build.
   host:
     needs: update-pin
-    # `env` is not available in a job-level `if:`, and the cache steps already skip
-    # themselves when no cache is configured, so this only checks the pin.
-    if: needs.update-pin.outputs.changed != 'true' && github.event_name != 'pull_request'
+    # Only the scheduled poll needs this job: it republishes the host platform so that
+    # machine substitutes instead of rebuilding. A push, a pull request, and a manual run
+    # all go through `build` below, which covers every platform, and running both would
+    # build the same two systems twice in one run.
+    if: |
+      needs.update-pin.outputs.changed != 'true' && github.event_name == 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -163,9 +166,8 @@ jobs:
       - name: Build and publish this platform
         run: nix build ".#packages.${{ matrix.system }}.dsh" --print-out-paths
 
-  # Validate every platform, and publish the ones the host job does not cover. Runs after a
-  # pin change (any event) and on every pull request; on an unchanged scheduled poll it is
-  # skipped, because the host job already published what most users download.
+  # Validate every platform. Runs on a push, a pull request, and a manual dispatch with
+  # `all-platforms`; the scheduled poll is covered by `host` above.
   build:
     needs: update-pin
     if: |
