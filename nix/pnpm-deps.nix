@@ -12,8 +12,8 @@
  */
 {
   /** Commit of shiguredo/deepseek-harness whose tree this package builds. */
-  rev = "9624644c79e99820db3cb42271193af5b196be90";
+  rev = "9062bbc2e0a42efd7eebb27922649bed376db009";
 
   /** pnpm store hash for the `pnpm-lock.yaml` in that commit. */
-  pnpmDepsHash = "sha256-V6jMiICCnH3waOo0+jTY77J4PiyMwVkscvAoFypla+Y=";
+  pnpmDepsHash = "sha256-6ZPIZ9q3wrDJMjsprLyPCOlp8eUdxX4S5xlQokj4AQ4=";
 }
